@@ -47,11 +47,15 @@ enum TextPostProcessor {
       "\(TextPostProcessor.horizontalSpace)+([.,!?;:])"
     )
 
-    // Spoken layout commands
-    static let japaneseParagraph = expression(#"(新しい段落|次の段落|段落を変えて)"#)
-    static let japaneseNewline = expression(#"(改行して|改行)"#)
-    static let englishParagraph = expression(#"(?i)\b(new paragraph|next paragraph)\b"#)
-    static let englishNewline = expression(#"(?i)\b(new line|line break)\b"#)
+    // A quoted command, a compound like 改行コード, or a noun followed by a
+    // particle describes the layout rather than requesting a line break.
+    static let japaneseParagraph = expression(
+      #"(?<![「『“‘"])(?:段落を変えて|(?:新しい段落|次の段落)(?![ \t　]*(?:について|では|を|が|には|とは)))"#)
+    static let japaneseNewline = expression(
+      #"(?<![「『“‘"])(?:改行して|改行(?![ \t　]*(?:コード|文字|記号|位置|方法|について|では|を|が|には|とは)))"#)
+    static let englishParagraph = expression(
+      #"(?i)(?<![“‘"'])\b(new paragraph|next paragraph)\b"#)
+    static let englishNewline = expression(#"(?i)(?<![“‘"'])\b(new line|line break)\b"#)
 
     private static func expression(_ pattern: String) -> NSRegularExpression {
       // These are compile-time literals, so a failure is a programming error. It

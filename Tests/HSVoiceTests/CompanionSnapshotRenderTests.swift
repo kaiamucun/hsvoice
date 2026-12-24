@@ -5,17 +5,18 @@ import XCTest
 
 @testable import HSVoice
 
-/// Throwaway visual check: writes PNGs of the companion UI when
-/// HSVOICE_SNAPSHOT_DIR is set. Skipped otherwise.
+/// Set HSVOICE_SNAPSHOT_DIR to render offscreen views for visual inspection.
 @MainActor
-final class CompanionSnapshotRenderTests: XCTestCase {
-  private var outputDirectory: URL? {
+extension XCTestCase {
+  var snapshotDirectory: URL? {
     ProcessInfo.processInfo.environment["HSVOICE_SNAPSHOT_DIR"].map { URL(fileURLWithPath: $0) }
   }
 
   /// Pure SwiftUI content (no AppKit controls, no lazy containers).
-  private func write<V: View>(_ view: V, name: String, scale: CGFloat = 2) throws {
-    guard let outputDirectory else { throw XCTSkip("HSVOICE_SNAPSHOT_DIR not set") }
+  func write<V: View>(_ view: V, name: String, scale: CGFloat = 2) throws {
+    guard let outputDirectory = snapshotDirectory else {
+      throw XCTSkip("HSVOICE_SNAPSHOT_DIR not set")
+    }
     try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
     let renderer = ImageRenderer(content: view)
     renderer.scale = scale
@@ -31,8 +32,10 @@ final class CompanionSnapshotRenderTests: XCTestCase {
   }
 
   /// Full AppKit-hosted layout, so text fields, buttons and lazy grids draw.
-  private func writeHosted<V: View>(_ view: V, size: CGSize, name: String) throws {
-    guard let outputDirectory else { throw XCTSkip("HSVOICE_SNAPSHOT_DIR not set") }
+  func writeHosted<V: View>(_ view: V, size: CGSize, name: String) throws {
+    guard let outputDirectory = snapshotDirectory else {
+      throw XCTSkip("HSVOICE_SNAPSHOT_DIR not set")
+    }
     try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
     _ = NSApplication.shared
     let window = NSWindow(
@@ -42,7 +45,7 @@ final class CompanionSnapshotRenderTests: XCTestCase {
     let hosting = NSHostingView(rootView: view)
     hosting.frame = CGRect(origin: .zero, size: size)
     window.contentView = hosting
-    for _ in 0..<6 { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05)) }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
     hosting.layoutSubtreeIfNeeded()
     guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
       XCTFail("no bitmap for \(name)")
@@ -56,7 +59,10 @@ final class CompanionSnapshotRenderTests: XCTestCase {
     try png.write(to: outputDirectory.appendingPathComponent("\(name).png"))
     window.close()
   }
+}
 
+@MainActor
+final class CompanionSnapshotRenderTests: XCTestCase {
   private static func outfit(wearing item: CompanionItem) -> CompanionOutfit {
     var outfit = CompanionOutfit.default
     outfit.set(item.id, for: item.category)
@@ -64,7 +70,7 @@ final class CompanionSnapshotRenderTests: XCTestCase {
   }
 
   func testRenderSpriteCatalog() throws {
-    guard outputDirectory != nil else { throw XCTSkip("HSVOICE_SNAPSHOT_DIR not set") }
+    guard snapshotDirectory != nil else { throw XCTSkip("HSVOICE_SNAPSHOT_DIR not set") }
     L.current = .japanese
     let hats = CompanionCatalog.items(in: .hat)
     let faces = CompanionCatalog.items(in: .face)
@@ -95,7 +101,7 @@ final class CompanionSnapshotRenderTests: XCTestCase {
   }
 
   func testRenderCompanionWindow() throws {
-    guard outputDirectory != nil else { throw XCTSkip("HSVOICE_SNAPSHOT_DIR not set") }
+    guard snapshotDirectory != nil else { throw XCTSkip("HSVOICE_SNAPSHOT_DIR not set") }
     L.current = .japanese
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -131,7 +137,9 @@ final class CompanionSnapshotRenderTests: XCTestCase {
       size: CGSize(width: 900, height: 680), name: "window-seeded")
 
     let fresh = UsageStatsStore(storageURL: directory.appendingPathComponent("fresh.json"))
-    let freshSettings = SettingsStore(defaults: UserDefaults(suiteName: suiteName + ".fresh")!)
+    let freshDefaults = UserDefaults(suiteName: suiteName + ".fresh")!
+    defer { freshDefaults.removePersistentDomain(forName: suiteName + ".fresh") }
+    let freshSettings = SettingsStore(defaults: freshDefaults)
     try writeHosted(
       CompanionView(model: .shared, settings: freshSettings, usage: fresh),
       size: CGSize(width: 900, height: 680), name: "window-fresh")

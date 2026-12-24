@@ -11,7 +11,8 @@ enum DiagnosticsReport {
     lastEngine: String? = nil,
     fnDebug: String? = nil,
     sessionOnConsole: Bool? = nil,
-    lastRefinementStatus: RefinementStatus? = nil
+    lastRefinementStatus: RefinementStatus? = nil,
+    lastRecording: String? = nil
   ) -> String {
     let bundle = Bundle.main
     let version =
@@ -41,6 +42,8 @@ enum DiagnosticsReport {
       Analyzer engine enabled: \(yesNo(settings.useAnalyzerEngine))
       Analyzer engine supported: \(yesNo(SpeechTranscriber.analyzerEngineSupported))
       Last engine used: \(lastEngine ?? "none")
+      Input device: \(AudioInputDevices.routeDescription(preferredUID: settings.preferredInputDeviceUID))
+      Last recording: \(lastRecording ?? "none")
       On-device available: \(yesNo(recognizer?.supportsOnDeviceRecognition ?? false))
       Recognizer available: \(yesNo(recognizer?.isAvailable ?? false))
       Spoken formatting: \(yesNo(settings.spokenFormattingCommands))

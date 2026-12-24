@@ -3,8 +3,19 @@ import Combine
 import Foundation
 
 @MainActor
+protocol TextInserting {
+  func currentTarget() -> AppTarget?
+  func insert(_ text: String, into target: AppTarget?) async -> TextInsertionOutcome
+  func undo(in target: AppTarget?) -> Bool
+}
+
+extension TextInsertionService: TextInserting {}
+
+@MainActor
 final class AppModel: ObservableObject {
-  static let shared = AppModel()
+  static let shared = AppModel(
+    settings: .shared, history: .shared, usage: .shared,
+    insertionService: TextInsertionService(), reviewWindow: ReviewWindowController())
 
   @Published private(set) var state: VoiceState = .idle
   @Published private(set) var partialTranscript = ""
@@ -29,10 +40,21 @@ final class AppModel: ObservableObject {
   @Published private(set) var lastErrorMessage: String?
   @Published private(set) var canUndoLastInsertion = false
 
-  let settings = SettingsStore.shared
+  let settings: SettingsStore
   let permissions = PermissionsManager.shared
-  let history = HistoryStore.shared
-  let usage = UsageStatsStore.shared
+  let history: HistoryStore
+  let usage: UsageStatsStore
+
+  init(
+    settings: SettingsStore, history: HistoryStore, usage: UsageStatsStore,
+    insertionService: TextInserting, reviewWindow: ReviewPresenting
+  ) {
+    self.settings = settings
+    self.history = history
+    self.usage = usage
+    self.insertionService = insertionService
+    self.reviewWindow = reviewWindow
+  }
 
   /// Settings page a non-scene window (the companion window) asked to show.
   /// `SettingsView` consumes and clears it.
@@ -43,7 +65,9 @@ final class AppModel: ObservableObject {
 
   private let hotKeyManager = GlobalHotKeyManager()
   private let transcriber = SpeechTranscriber()
-  private let insertionService = TextInsertionService()
+  private let insertionService: TextInserting
+  private let reviewWindow: ReviewPresenting
+  private var reviewID: UUID?
   private var target: AppTarget?
   private var resetWorkItem: DispatchWorkItem?
   private var undoExpiryWorkItem: DispatchWorkItem?
@@ -54,11 +78,15 @@ final class AppModel: ObservableObject {
   private var insertionTask: Task<Void, Never>?
   private var cancellables: Set<AnyCancellable> = []
   private var escapeMonitors: [Any] = []
+  private var escapeSessionID: UUID?
   private var sessionObservers: [NSObjectProtocol] = []
   /// When the dictation shortcut went down; decides tap vs. hold in `.auto`.
   private var shortcutPressedAt: Date?
+  /// The current recording, or the one before; explains an empty result.
+  private var lastRecording: RecordingMeasurement?
 
   private struct RecordingContext {
+    let insertionMode: InsertionMode
     let localeIdentifier: String
     let spokenFormattingCommands: Bool
     let keepHistory: Bool
@@ -67,6 +95,11 @@ final class AppModel: ObservableObject {
     let aiCustomInstructions: String
     let vocabularyHints: [String]
     let replacer: TextReplacer
+
+    func process(_ text: String) -> String {
+      replacer.apply(TextPostProcessor.process(
+        text, localeIdentifier: localeIdentifier, spokenCommandsEnabled: spokenFormattingCommands))
+    }
   }
 
   func startServices() {
@@ -278,6 +311,8 @@ final class AppModel: ObservableObject {
 
   func toggleListening() {
     switch state {
+    case .reviewing:
+      reviewWindow.bringToFront()
     case .listening:
       stopListening()
     case .idle, .success, .error:
@@ -288,15 +323,18 @@ final class AppModel: ObservableObject {
   }
 
   func cancelListening() {
-    guard state == .listening || state == .processing else { return }
+    guard state == .listening || state == .processing || state == .reviewing else { return }
+    if state == .reviewing {
+      dismissReview()
+    }
     removeEscapeMonitors()
     transcriber.cancel()
+    lastRecording?.finish(at: Date())
     // Refinement stretches .processing to seconds; a cancel must also stop the
     // pending refine+insert task or the discarded dictation would still be
     // typed into whatever has focus later.
     insertionTask?.cancel()
     insertionTask = nil
-    if isRefining { lastRefinementStatus = .cancelled }
     isRefining = false
     stopRecordingTimer(resetDuration: true)
     partialTranscript = ""
@@ -321,17 +359,14 @@ final class AppModel: ObservableObject {
   /// Inserts arbitrary text (the last transcript, or a history entry) into the
   /// most recent external application, honoring the current insertion mode.
   func insertText(_ text: String) {
-    guard !text.isEmpty, !state.isBusy else { return }
+    guard sessionIsActive, DictationDraft.canSubmit(text), !state.isBusy else { return }
     resetWorkItem?.cancel()
     expireUndoAvailability()
 
-    let insertionTarget =
-      settings.insertionMode == .automatic ? insertionService.currentTarget() : nil
-    state = .processing
-    Task {
-      let outcome = await insertionService.insert(text, into: insertionTarget)
-      finishInsertion(outcome, target: insertionTarget)
-    }
+    let mode = settings.insertionMode
+    prepareForDelivery(
+      DictationDraft(text: text), mode: mode,
+      target: mode == .clipboardOnly ? nil : insertionService.currentTarget())
   }
 
   func undoLastInsertion() {
@@ -358,7 +393,8 @@ final class AppModel: ObservableObject {
       lastEngine: transcriber.lastUsedEngine?.rawValue,
       fnDebug: hotKeyManager.fnDebugSnapshot,
       sessionOnConsole: sessionIsActive,
-      lastRefinementStatus: lastRefinementStatus
+      lastRefinementStatus: lastRefinementStatus,
+      lastRecording: lastRecording?.diagnosticSummary
     )
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(report, forType: .string)
@@ -390,6 +426,8 @@ final class AppModel: ObservableObject {
   }
 
   func requestPermissions() async {
+    guard !state.isBusy else { return }
+    resetWorkItem?.cancel()
     state = .requestingPermission
     await permissions.requestTranscriptionPermissions()
     permissions.refresh()
@@ -407,7 +445,8 @@ final class AppModel: ObservableObject {
   }
 
   func requestAutomaticInsertionPermission() {
-    settings.setInsertionMode(.automatic)
+    guard !state.isBusy else { return }
+    if settings.insertionMode != .review { settings.setInsertionMode(.automatic) }
     if !permissions.requestAccessibility(prompt: true) {
       permissions.openAccessibilitySettings()
     }
@@ -424,7 +463,7 @@ final class AppModel: ObservableObject {
   @discardableResult
   func completeOnboardingIfReady() -> Bool {
     guard !settings.completedOnboarding, permissions.canTranscribe else { return false }
-    guard settings.insertionMode == .clipboardOnly || permissions.canInsertText else {
+    guard settings.insertionMode != .automatic || permissions.canInsertText else {
       return false
     }
     completeOnboarding()
@@ -480,7 +519,7 @@ final class AppModel: ObservableObject {
   }
 
   private func beginListeningIfPossible() {
-    guard !state.isBusy else { return }
+    guard sessionIsActive, !state.isBusy else { return }
     resetWorkItem?.cancel()
     expireUndoAvailability()
     permissions.refresh()
@@ -493,16 +532,16 @@ final class AppModel: ObservableObject {
       return
     }
 
-    target = settings.insertionMode == .automatic ? insertionService.currentTarget() : nil
+    target = settings.insertionMode == .clipboardOnly ? nil : insertionService.currentTarget()
     targetApplicationName = target?.displayName
     partialTranscript = ""
     audioLevel = 0
     recordingDuration = 0
     lastOutcome = nil
+    lastRecording = nil
     isRefining = false
-    lastRefinementStatus = nil
-    let replacer = settings.makeReplacer()
-    recordingContext = RecordingContext(
+    let context = RecordingContext(
+      insertionMode: settings.insertionMode,
       localeIdentifier: settings.localeIdentifier,
       spokenFormattingCommands: settings.spokenFormattingCommands,
       keepHistory: settings.keepHistory,
@@ -510,8 +549,9 @@ final class AppModel: ObservableObject {
       aiRefinementMode: settings.aiRefinementMode,
       aiCustomInstructions: settings.aiCustomInstructions,
       vocabularyHints: settings.vocabularyTerms,
-      replacer: replacer
+      replacer: settings.makeReplacer()
     )
+    recordingContext = context
     if settings.aiRefinementEnabled {
       // Load the model while the user is still speaking, so the refinement
       // after the recording doesn't pay the cold start.
@@ -523,20 +563,22 @@ final class AppModel: ObservableObject {
     do {
       try transcriber.start(
         localeIdentifier: settings.localeIdentifier,
-        vocabulary: settings.vocabularyTerms,
+        vocabulary: context.vocabularyHints,
         preferOnDevice: settings.preferOnDevice,
         useAnalyzerEngine: settings.useAnalyzerEngine,
         inputDeviceUID: settings.preferredInputDeviceUID,
         onPartial: { [weak self] text in
-          self?.partialTranscript = replacer.apply(text)
+          self?.partialTranscript = context.process(text)
         },
         onLevel: { [weak self] level in
           self?.audioLevel = level
+          self?.lastRecording?.note(level: level)
         },
         onCompletion: { [weak self] result in
           self?.completeTranscription(result)
         }
       )
+      lastRecording = RecordingMeasurement(startedAt: Date())
       startRecordingTimer()
       installEscapeMonitors()
       playSoundCue(SoundCue.start)
@@ -553,6 +595,7 @@ final class AppModel: ObservableObject {
   private func stopListening() {
     guard state == .listening else { return }
     stopRecordingTimer()
+    lastRecording?.finish(at: Date())
     state = .processing
     audioLevel = 0
     playSoundCue(SoundCue.stop)
@@ -563,6 +606,7 @@ final class AppModel: ObservableObject {
     // Keep Escape active during AI refinement. Remove its monitors before
     // insertion or on an earlier terminal path, including recognition errors.
     stopRecordingTimer()
+    lastRecording?.finish(at: Date())
     guard let recordingContext else { return }
     self.recordingContext = nil
     if state == .listening {
@@ -572,21 +616,16 @@ final class AppModel: ObservableObject {
 
     switch result {
     case .success(let rawText):
-      let text = recordingContext.replacer.apply(
-        TextPostProcessor.process(
-          rawText,
-          localeIdentifier: recordingContext.localeIdentifier,
-          spokenCommandsEnabled: recordingContext.spokenFormattingCommands
-        ))
-      guard !text.isEmpty else {
+      let text = recordingContext.process(rawText)
+      guard DictationDraft.canSubmit(text) else {
         removeEscapeMonitors()
-        showError(L.t("音声を認識できませんでした", "Couldn't recognize any speech", "未能识别语音", "음성을 인식하지 못했습니다"))
-        scheduleReset(after: Timing.recoverableErrorResetDelay)
+        let reason = lastRecording?.emptyReason ?? .notRecognized
+        showError(reason.message(activationMode: settings.activationMode))
+        scheduleReset(after: Timing.recognitionErrorResetDelay)
         return
       }
 
       partialTranscript = text
-      lastTranscript = text
 
       // Snapshotted now: a cancel during refinement nils the properties, and
       // this dictation must not pick up a later recording's target.
@@ -597,6 +636,7 @@ final class AppModel: ObservableObject {
         // A discarded request must not change a later recording's UI state.
         guard !Task.isCancelled else { return }
         var finalText = text
+        var status: RefinementStatus?
         if recordingContext.aiRefinementEnabled {
           isRefining = true
           let result = await RefinementService.refineWithResult(
@@ -606,42 +646,103 @@ final class AppModel: ObservableObject {
             applicationName: applicationName)
           guard !Task.isCancelled else { return }
           isRefining = false
-          lastRefinementStatus = result.status
+          status = result.status
           finalText = result.text ?? text
         }
-        // Cancelled while the model was working — the user discarded this
-        // dictation, so nothing may be inserted or recorded.
-        guard !Task.isCancelled else { return }
-        partialTranscript = finalText
-        lastTranscript = finalText
-        if recordingContext.keepHistory {
-          history.add(
-            HistoryEntry(
-              text: finalText,
-              applicationName: applicationName,
-              localeIdentifier: recordingContext.localeIdentifier
-            )
-          )
-        }
-        // The companion counts every completed dictation (characters only,
-        // never the text) whether it is typed or copied.
-        usage.recordDictation(
-          characters: finalText.count,
-          applicationName: applicationName,
-          localeIdentifier: recordingContext.localeIdentifier)
-        removeEscapeMonitors()
-        let outcome = await insertionService.insert(finalText, into: insertionTarget)
-        // A cancel that raced the insert itself must not flip the reset UI
-        // back into a success state.
-        guard !Task.isCancelled else { return }
+        let draft = DictationDraft(
+          text: finalText, beforePolish: finalText == text ? nil : text,
+          recording: .init(
+            localeIdentifier: recordingContext.localeIdentifier,
+            keepHistory: recordingContext.keepHistory, refinementStatus: status))
         insertionTask = nil
-        finishInsertion(outcome, target: insertionTarget)
+        prepareForDelivery(draft, mode: recordingContext.insertionMode, target: insertionTarget)
       }
 
     case .failure(let error):
       removeEscapeMonitors()
       showError(readableRecognitionError(error))
       scheduleReset(after: Timing.recognitionErrorResetDelay)
+    }
+  }
+
+  /// The only path from a completed recognition or a repeat to the insertion
+  /// service. Review is a pending decision, not a completed dictation.
+  func prepareForDelivery(_ draft: DictationDraft, mode: InsertionMode, target: AppTarget?) {
+    guard sessionIsActive else { return }
+    resetWorkItem?.cancel()
+    removeEscapeMonitors()
+    guard mode == .review else {
+      deliver(draft.text, draft: draft, target: mode == .automatic ? target : nil)
+      return
+    }
+
+    partialTranscript = ""
+    // The editor needs its own keyboard equivalents even when a global
+    // dictation or repeat shortcut was assigned to the same combination.
+    if hasStartedServices {
+      hotKeyManager.suspendRegistrations()
+      // A replay may be the first interaction since the user granted access.
+      permissions.refresh()
+    }
+    reviewID = draft.id
+    state = .reviewing
+    reviewWindow.present(
+      draft, targetName: target?.displayName, canInsert: permissions.canInsertText
+    ) { [weak self] decision in
+      guard let self, self.reviewID == draft.id, self.state == .reviewing,
+        self.sessionIsActive else { return }
+      let destination: AppTarget?
+      let text: String
+      switch decision {
+      case .discard:
+        self.cancelListening()
+        return
+      case .copy(let edited):
+        destination = nil
+        text = edited
+      case .insert(let edited):
+        destination = target
+        text = edited
+      }
+      guard DictationDraft.canSubmit(text) else { return }
+      self.dismissReview()
+      self.deliver(text, draft: draft, target: destination)
+    }
+  }
+
+  private func dismissReview() {
+    reviewID = nil
+    reviewWindow.dismiss()
+    if hasStartedServices && sessionIsActive { applyShortcutRegistrations() }
+  }
+
+  private func deliver(_ text: String, draft: DictationDraft, target: AppTarget?) {
+    state = .processing
+    partialTranscript = text
+    insertionTask = Task {
+      guard !Task.isCancelled, sessionIsActive else { return }
+      let outcome = await insertionService.insert(text, into: target)
+      guard !Task.isCancelled, sessionIsActive else { return }
+      insertionTask = nil
+      guard outcome != .cancelled else {
+        cancelListening()
+        return
+      }
+      // A cancelled recording never replaces the previous repeatable text.
+      // Replays never duplicate history or usage, even if edited in review.
+      if let recording = draft.recording {
+        lastTranscript = text
+        lastRefinementStatus = text == draft.text ? recording.refinementStatus : nil
+        if recording.keepHistory && settings.keepHistory {
+          history.add(HistoryEntry(
+            text: text, applicationName: target?.displayName,
+            localeIdentifier: recording.localeIdentifier))
+        }
+        usage.recordDictation(
+          characters: text.count, applicationName: target?.displayName,
+          localeIdentifier: recording.localeIdentifier)
+      }
+      finishInsertion(outcome, target: target)
     }
   }
 
@@ -667,10 +768,11 @@ final class AppModel: ObservableObject {
     }
     lastOutcome = outcome
 
-    // Falling back to the clipboard because the Accessibility grant is not
-    // actually working (the classic stale-grant trap after a rebuild) is a
-    // problem the user must see, not a quiet success.
-    if outcome == .copiedNoAccessibility {
+    // Make unexpected clipboard fallbacks visible, especially if a prefix
+    // might already have reached the original application.
+    if outcome == .copiedNoAccessibility || outcome == .copiedTargetChanged
+      || outcome == .copiedAfterPartialInsertion
+    {
       expireUndoAvailability()
       showError(outcome.message)
       scheduleReset(after: Timing.recoverableErrorResetDelay)
@@ -801,13 +903,15 @@ final class AppModel: ObservableObject {
   /// Escape discards recording or in-flight refinement before insertion.
   private func installEscapeMonitors() {
     guard escapeMonitors.isEmpty else { return }
+    let sessionID = UUID()
+    escapeSessionID = sessionID
 
     if let local = NSEvent.addLocalMonitorForEvents(
       matching: .keyDown,
       handler: {
         [weak self] event in
         guard let self, event.keyCode == 53,
-          self.state == .listening || self.isRefining
+          self.escapeSessionID == sessionID
         else { return event }
         self.cancelListening()
         return nil
@@ -824,7 +928,7 @@ final class AppModel: ObservableObject {
         [weak self] event in
         guard event.keyCode == 53 else { return }
         Task { @MainActor in
-          guard let self, self.state == .listening || self.isRefining else { return }
+          guard let self, self.escapeSessionID == sessionID else { return }
           self.cancelListening()
         }
       })
@@ -834,6 +938,7 @@ final class AppModel: ObservableObject {
   }
 
   private func removeEscapeMonitors() {
+    escapeSessionID = nil
     for monitor in escapeMonitors {
       NSEvent.removeMonitor(monitor)
     }

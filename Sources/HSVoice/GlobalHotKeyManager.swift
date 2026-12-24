@@ -2,6 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
+import IOKit.hidsystem
 
 private func handleGlobalHotKey(
   _ nextHandler: EventHandlerCallRef?,
@@ -91,7 +92,7 @@ private func handleModifierKeyEvent(
     return Unmanaged.passUnretained(event)
   }
 
-  // This tap only listens. A bare control press has no system action to
+  // This tap only listens. These keys have no system action of their own to
   // suppress (unlike fn's Globe action), and apps must keep seeing every
   // modifier change and keystroke exactly as typed — ⌃C still has to reach
   // the terminal. The callback runs on the main run loop, like the fn tap's.
@@ -107,15 +108,15 @@ private func handleModifierKeyEvent(
       let generation = manager.currentRegistrationGeneration
       DispatchQueue.main.async { manager.noteModifierTapDelivered(generation: generation) }
     }
-    // The flag, not the key code, decides: with both control keys held,
+    // The flags, not the key code, decide: with both control keys held,
     // releasing one leaves the flag set and the trigger held.
-    let isDown = event.flags.contains(trigger.flag)
+    let isDown = trigger.isHeld(in: event.flags)
     DispatchQueue.main.async { manager.processModifierKeyState(isDown) }
   case .keyDown:
-    // Any key typed with control held makes this a combination, never a
+    // Any key typed with the trigger held makes this a combination, never a
     // dictation. The event's own flags are the authoritative signal, even
-    // when the control press itself has not been observed yet.
-    guard event.flags.contains(trigger.flag) else { break }
+    // when the trigger's press itself has not been observed yet.
+    guard trigger.isHeld(in: event.flags) else { break }
     DispatchQueue.main.async { manager.processOtherKeyDownWhileModifierHeld() }
   default:
     break
@@ -209,6 +210,8 @@ final class GlobalHotKeyManager {
       return registerFunctionKey()
     case .control:
       return registerModifierKey(.control)
+    case .modifier(let key):
+      return registerModifierKey(ModifierKeyTrigger(key))
     case .custom(.mouse(let combo)):
       guard combo.isUsableAsGlobalShortcut else { return false }
       dictationMouseCombo = combo
@@ -564,7 +567,7 @@ final class GlobalHotKeyManager {
     // every keycode also vetoed on phantom "stuck" states (a lost key-up from a
     // synthetic event, a flaky HID report) and silently disabled fn entirely.
     // Releases stay permissive so a real recording can always end.
-    if isDown, !functionKeyState.isDown, anyFnSynthesizerKeyIsDown() { return }
+    if isDown, !functionKeyState.isDown, Self.anyFnSynthesizerKeyIsDown() { return }
     guard let transition = functionKeyState.update(isDown: isDown) else { return }
     switch transition {
     case .pressed:
@@ -640,8 +643,8 @@ final class GlobalHotKeyManager {
     105, 107, 113, 106, 64, 79, 80,  // F13–F19
   ]
 
-  private func anyFnSynthesizerKeyIsDown() -> Bool {
-    Self.fnSynthesizerKeyCodes.contains { CGEventSource.keyState(.hidSystemState, key: $0) }
+  static func anyFnSynthesizerKeyIsDown() -> Bool {
+    fnSynthesizerKeyCodes.contains { CGEventSource.keyState(.hidSystemState, key: $0) }
   }
 
   /// One-line snapshot of every input the fn decision uses, for the
@@ -661,16 +664,17 @@ final class GlobalHotKeyManager {
       + " synthKeysDown=\(downSynthesizers)"
     if let trigger = modifierTrigger {
       snapshot +=
-        " ctrlKeyState=\(modifierKeyIsPhysicallyDown(trigger))"
-        + " ctrlFlag=\(CGEventSource.flagsState(.hidSystemState).contains(trigger.flag))"
-        + " ctrlPhase=\(modifierTriggerState.phase)"
-        + " ctrlTapActive=\(modifierEventTap != nil)"
-        + " ctrlTapConfirmed=\(modifierTapConfirmed)"
+        " modKeyCodes=\(trigger.keyCodes)"
+        + " modKeyState=\(modifierKeyIsPhysicallyDown(trigger))"
+        + " modFlag=\(trigger.isHeld(in: CGEventSource.flagsState(.hidSystemState)))"
+        + " modPhase=\(modifierTriggerState.phase)"
+        + " modTapActive=\(modifierEventTap != nil)"
+        + " modTapConfirmed=\(modifierTapConfirmed)"
     }
     return snapshot
   }
 
-  // MARK: - Bare modifier key trigger (control)
+  // MARK: - Bare modifier key trigger (control, or one command / option key)
 
   fileprivate var activeModifierTrigger: ModifierKeyTrigger? { modifierTrigger }
 
@@ -704,7 +708,7 @@ final class GlobalHotKeyManager {
     else {
       // Without Accessibility there is no tap. Presses and releases still work
       // through polling, and the hold threshold alone filters combinations
-      // typed at normal speed; only a slowly typed ⌃-combination can then start
+      // typed at normal speed; only a slowly typed combination can then start
       // a recording.
       return true
     }
@@ -784,7 +788,7 @@ final class GlobalHotKeyManager {
   }
 
   /// Same contract as `noteFunctionTapDelivered`: once the tap has delivered a
-  /// control event it is trusted for latency and polling drops to the watchdog.
+  /// trigger event it is trusted for latency and polling drops to the watchdog.
   fileprivate func noteModifierTapDelivered(generation: Int) {
     guard generation == registrationGeneration else { return }
     guard modifierEventTap != nil, !modifierTapConfirmed else { return }
@@ -807,7 +811,7 @@ final class GlobalHotKeyManager {
     if modifierTriggerState.isKeyDown {
       // Like fn: a release is only reported once every signal is gone, so a
       // flag the tap saw set is never contradicted by one stale HID read.
-      let flagIsDown = CGEventSource.flagsState(.hidSystemState).contains(trigger.flag)
+      let flagIsDown = trigger.isHeld(in: CGEventSource.flagsState(.hidSystemState))
       if !keyIsDown && !flagIsDown {
         processModifierKeyState(false)
       }
@@ -847,19 +851,62 @@ struct FunctionKeyStateTracker {
 struct ModifierKeyTrigger: Equatable {
   let keyCodes: [CGKeyCode]
   let flag: CGEventFlags
+  /// Event-flag bits naming the physical key (`NX_DEVICE…KEYMASK`): this key's
+  /// own and its twin's on the other side. Zero when either side counts.
+  private let ownSide: UInt64
+  private let otherSide: UInt64
+
+  private init(
+    keyCodes: [Int], flag: CGEventFlags, ownSide: Int32 = 0, otherSide: Int32 = 0
+  ) {
+    self.keyCodes = keyCodes.map { CGKeyCode($0) }
+    self.flag = flag
+    self.ownSide = UInt64(ownSide)
+    self.otherSide = UInt64(otherSide)
+  }
 
   /// Either control key — Windows-layout keyboards have one on each side.
   static let control = ModifierKeyTrigger(
-    keyCodes: [CGKeyCode(kVK_Control), CGKeyCode(kVK_RightControl)],
-    flag: .maskControl
-  )
+    keyCodes: [kVK_Control, kVK_RightControl], flag: .maskControl)
+
+  /// One command or option key; its twin on the other side stays untouched.
+  init(_ key: SideModifierKey) {
+    let keyCodes = [Int(key.rawValue)]
+    switch key {
+    case .leftCommand:
+      self.init(
+        keyCodes: keyCodes, flag: .maskCommand,
+        ownSide: NX_DEVICELCMDKEYMASK, otherSide: NX_DEVICERCMDKEYMASK)
+    case .rightCommand:
+      self.init(
+        keyCodes: keyCodes, flag: .maskCommand,
+        ownSide: NX_DEVICERCMDKEYMASK, otherSide: NX_DEVICELCMDKEYMASK)
+    case .leftOption:
+      self.init(
+        keyCodes: keyCodes, flag: .maskAlternate,
+        ownSide: NX_DEVICELALTKEYMASK, otherSide: NX_DEVICERALTKEYMASK)
+    case .rightOption:
+      self.init(
+        keyCodes: keyCodes, flag: .maskAlternate,
+        ownSide: NX_DEVICERALTKEYMASK, otherSide: NX_DEVICELALTKEYMASK)
+    }
+  }
+
+  /// Whether an event (or the system flag state) carrying `flags` has the
+  /// trigger held. Flags that name no side at all leave only the plain
+  /// modifier flag to go by.
+  func isHeld(in flags: CGEventFlags) -> Bool {
+    guard flags.contains(flag) else { return false }
+    let sides = flags.rawValue & (ownSide | otherSide)
+    return sides == 0 || sides & ownSide != 0
+  }
 }
 
-/// The state machine behind a bare modifier key trigger. Unlike fn, control is
-/// combined with other keys all day long, so a press only counts once the key
-/// has been held alone past `Timing.modifierKeyHoldThreshold`, and any other key
-/// going down while it is held makes the whole hold a combination that belongs
-/// to the frontmost app.
+/// The state machine behind a bare modifier key trigger. Unlike fn, control,
+/// command and option are combined with other keys all day long, so a press only
+/// counts once the key has been held alone past
+/// `Timing.modifierKeyHoldThreshold`, and any other key going down while it is
+/// held makes the whole hold a combination that belongs to the frontmost app.
 ///
 /// Pure: the caller owns the threshold timer and the HID/tap inputs, which keeps
 /// every transition unit-testable.

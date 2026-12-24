@@ -24,7 +24,8 @@ final class DiagnosticsReportTests: XCTestCase {
       shortcutAvailable: true,
       lastError: "network unavailable",
       lastEngine: "SpeechAnalyzer",
-      lastRefinementStatus: .timedOut
+      lastRefinementStatus: .timedOut,
+      lastRecording: "3.1 s, peak level 0.00"
     )
 
     XCTAssertFalse(report.contains("CONFIDENTIAL-PRODUCT-CODENAME"))
@@ -37,5 +38,7 @@ final class DiagnosticsReportTests: XCTestCase {
     XCTAssertTrue(report.contains("Insertion mode: clipboardOnly"))
     XCTAssertTrue(report.contains("Last engine used: SpeechAnalyzer"))
     XCTAssertTrue(report.contains("Last refinement: timed_out"))
+    XCTAssertTrue(report.contains("Last recording: 3.1 s, peak level 0.00"))
+    XCTAssertTrue(report.contains("Input device: "))
   }
 }

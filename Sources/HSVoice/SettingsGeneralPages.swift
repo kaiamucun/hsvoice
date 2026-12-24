@@ -58,9 +58,21 @@ struct GeneralSettingsPage: View {
               "待機中も画面下に小さなアイコンを表示", "Show the small idle icon at the bottom of the screen",
               "待机时在屏幕底部显示小图标", "대기 중에도 화면 하단에 작은 아이콘 표시"),
             detail: L.t(
-              "録音中はこのアイコンが広がり、認識中のテキストをライブ表示します。",
-              "While recording it expands to show the live transcript.",
-              "录音时该图标会展开并实时显示识别文本。", "녹음 중에는 이 아이콘이 펼쳐져 인식 중인 텍스트를 표시합니다."))
+              "オフにしても録音中は音量と時間を表示します。",
+              "The meter and timer still appear while recording.",
+              "即使关闭，录音时仍会显示音量和时间。", "꺼도 녹음 중에는 음량과 시간이 표시됩니다."))
+        }
+
+        Toggle(isOn: $settings.showLiveTranscript) {
+          SettingLabel(
+            title: L.t(
+              "録音中の文字を画面下に表示", "Show live text while recording",
+              "在屏幕底部显示实时文本", "녹음 중 화면 하단에 텍스트 표시"),
+            detail: L.t(
+              "認識中の文章の末尾を表示します。画面共有中は相手にも見える場合があります。",
+              "Shows the latest words at the bottom of the screen. Others may see them during screen sharing.",
+              "显示最新识别的文字。共享屏幕时他人可能看到这些内容。",
+              "방금 인식한 내용을 보여 줍니다. 화면 공유 중에는 다른 사람에게도 보일 수 있습니다."))
         }
       }
 
@@ -101,12 +113,7 @@ struct GeneralSettingsPage: View {
           ShortcutKeyCapsView(labels: settings.shortcutChoice.keyLabels)
           Text(activationHint)
         }
-        Text(
-          L.t(
-            "どのアプリのテキスト欄でも使えます。認識結果はカーソル位置に入力されます。",
-            "Works in any app's text field. The result is typed at the cursor.",
-            "可在任何应用的文本框中使用，识别结果输入到光标位置。",
-            "어떤 앱의 텍스트 칸에서도 사용할 수 있습니다. 결과는 커서 위치에 입력됩니다."))
+        Text(settings.insertionMode.label)
           .font(.caption)
           .foregroundStyle(.secondary)
       }
@@ -129,8 +136,8 @@ struct GeneralSettingsPage: View {
       return L.t("を押しながら話します", "— hold it and speak", "按住并说话", "를 누른 채 말하세요")
     case .toggle:
       return L.t(
-        "を押して話し、もう一度押すと入力されます", "— press, speak, press again to insert",
-        "按下说话，再按一次输入", "를 눌러 말하고, 다시 누르면 입력됩니다")
+        "を押して話し、もう一度押すと録音を停止します", "— press, speak, press again to stop",
+        "按下说话，再按一次停止录音", "를 눌러 말하고, 다시 누르면 녹음이 중지됩니다")
     case .auto:
       return L.t(
         "を押しながら話すか、短く押してハンズフリーで話します", "— hold to talk, or tap for hands-free",
@@ -166,7 +173,8 @@ struct ShortcutSettingsPage: View {
             },
             onBegin: { model.beginShortcutCapture() },
             onEnd: { model.endShortcutCapture() },
-            onCapture: { model.setShortcut(.custom($0)) }
+            onCapture: { model.setShortcut(.custom($0)) },
+            onCaptureModifier: { model.setShortcut($0) }
           )
           Menu {
             ForEach(ShortcutChoice.presets) { preset in
@@ -258,10 +266,10 @@ struct ShortcutSettingsPage: View {
             "「변경…」을 누른 뒤 사용할 키 조합이나 마우스 버튼을 그대로 누르면 등록됩니다（예: ⌘⇧V, 마우스 사이드 버튼. M3=가운데, M4/M5=사이드）."))
         SettingCaption(
           L.t(
-            "fnキーがないWindows配列の外付けキーボードでは、プリセットの「control」を選ぶとCtrlキーを押しながら話せます。Ctrl+Cなどの組み合わせはこれまでどおり使えます。",
-            "On a Windows-layout external keyboard without fn, choose the “control” preset to hold Ctrl while you speak. Combinations such as Ctrl+C keep working as before.",
-            "在没有fn键的Windows布局外接键盘上，选择预设“control”即可按住Ctrl键说话。Ctrl+C等组合键照常可用。",
-            "fn 키가 없는 Windows 배열 외장 키보드에서는 프리셋「control」을 선택하면 Ctrl 키를 누른 채 말할 수 있습니다. Ctrl+C 같은 조합은 그대로 사용할 수 있습니다."))
+            "外付けキーボードには、fnキーがないものや、押しても信号がMacに届かないものがあります。その場合は、プリセットの「control」を選ぶか、「変更…」のあとに右optionなどを単体で押して離すと、そのキーを押しながら話せます。Ctrl+Cなどの組み合わせはこれまでどおり使えます。",
+            "Some external keyboards have no fn key, or one whose signal never reaches the Mac. Choose the “control” preset, or press “Change…” and tap a key such as right option on its own, then hold that key while you speak. Combinations such as Ctrl+C keep working as before.",
+            "有些外接键盘没有fn键，或fn的信号不会传到Mac。此时可选择预设“control”，或点按“更改…”后单独按一下右option等按键，即可按住该键说话。Ctrl+C等组合键照常可用。",
+            "외장 키보드에는 fn 키가 없거나, 눌러도 신호가 Mac에 전달되지 않는 것이 있습니다. 이때는 프리셋「control」을 선택하거나, 「변경…」을 누른 뒤 오른쪽 option 등을 단독으로 눌렀다 떼면 그 키를 누른 채 말할 수 있습니다. Ctrl+C 같은 조합은 그대로 사용할 수 있습니다."))
       }
 
       Section {

@@ -49,6 +49,10 @@ enum Timing {
   /// immediately.
   static let initialAudioDiscardWindow: TimeInterval = 0.35
 
+  /// A recording shorter than this leaves no room for a word once the discard
+  /// window is gone, so an empty result is blamed on the length, not the voice.
+  static let minimumUsefulRecording = initialAudioDiscardWindow + 0.25
+
   // MARK: Text insertion
 
   /// Poll interval while waiting for the target application to come forward.
@@ -113,14 +117,21 @@ enum Timing {
   /// time, and the fast poll was reading HID modifier state 60 times a second.
   static let functionKeyWatchdogInterval: TimeInterval = 0.1
 
-  // MARK: control key trigger
+  // MARK: bare modifier key trigger (control, command, option)
 
-  /// How long a bare control key must be held before it counts as the dictation
-  /// trigger. Control is the most combined modifier there is — ⌃C in a
-  /// terminal, ⌃A/⌃E in text fields, ⌃Tab in browsers — and at typing speed the
-  /// second key lands well inside this window, so none of those ever start
-  /// (and audibly cancel) a recording. A tap released sooner still counts as a
-  /// tap, so toggle and hands-free activation keep working. The first 0.35 s of
-  /// audio is discarded anyway, so the delay costs no words.
+  /// How long a bare modifier key must be held before it counts as the dictation
+  /// trigger. These keys are combined constantly — ⌃C in a terminal, ⌘V
+  /// everywhere, ⌃Tab in browsers — and at typing speed the second key lands
+  /// well inside this window, so none of those ever start (and audibly cancel) a
+  /// recording. A tap released sooner still counts as a tap, so toggle and
+  /// hands-free activation keep working. The first 0.35 s of audio is discarded
+  /// anyway, so the delay costs no words.
   static let modifierKeyHoldThreshold: TimeInterval = 0.2
+
+  // MARK: shortcut recorder
+
+  /// How long the shortcut recorder waits for any key signal before explaining
+  /// that some keys never send one. Long enough to find the key, short enough
+  /// that pressing a dead key repeatedly gets an answer.
+  static let recorderNoSignalHintDelay: TimeInterval = 4
 }

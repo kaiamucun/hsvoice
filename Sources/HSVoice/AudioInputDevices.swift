@@ -54,6 +54,42 @@ enum AudioInputDevices {
     available().first { $0.uid == uid }
   }
 
+  /// How the microphone a dictation would use now is connected, for the
+  /// diagnostics report — which must never name a device.
+  static func routeDescription(preferredUID: String?) -> String {
+    let preferred = preferredUID.flatMap { device(forUID: $0)?.id }
+    guard let identifier = preferred ?? defaultInputDeviceID() else { return "none" }
+    let origin: String
+    if preferred != nil {
+      origin = "selected"
+    } else {
+      origin = preferredUID == nil ? "system default" : "system default, selected one missing"
+    }
+    return "\(connection(of: identifier)) (\(origin))"
+  }
+
+  private static func connection(of identifier: AudioDeviceID) -> String {
+    var address = AudioObjectPropertyAddress(
+      mSelector: kAudioDevicePropertyTransportType,
+      mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: kAudioObjectPropertyElementMain)
+    var transport: UInt32 = 0
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    guard AudioObjectGetPropertyData(identifier, &address, 0, nil, &size, &transport) == noErr
+    else { return "unknown" }
+    switch transport {
+    case kAudioDeviceTransportTypeBuiltIn: return "built-in"
+    case kAudioDeviceTransportTypeUSB: return "USB"
+    case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE:
+      return "Bluetooth"
+    case kAudioDeviceTransportTypeVirtual, kAudioDeviceTransportTypeAggregate: return "virtual"
+    case kAudioDeviceTransportTypeContinuityCaptureWired,
+      kAudioDeviceTransportTypeContinuityCaptureWireless:
+      return "iPhone"
+    default: return "other"
+    }
+  }
+
   /// Routes the engine's input to the preferred device, or to the system
   /// default when none is preferred or the preferred one is unplugged.
   ///
@@ -109,11 +145,14 @@ enum AudioInputDevices {
       mSelector: selector,
       mScope: kAudioObjectPropertyScopeGlobal,
       mElement: kAudioObjectPropertyElementMain)
-    var value: CFString = "" as CFString
-    var size = UInt32(MemoryLayout<CFString>.size)
-    guard AudioObjectGetPropertyData(identifier, &address, 0, nil, &size, &value) == noErr
+    // Both device name and UID return a retained CFString. Let CoreAudio
+    // fill an unmanaged slot and transfer ownership to ARC exactly once.
+    var value: Unmanaged<CFString>?
+    var size = UInt32(MemoryLayout.size(ofValue: value))
+    guard AudioObjectGetPropertyData(identifier, &address, 0, nil, &size, &value) == noErr,
+      let value
     else { return nil }
-    let result = value as String
+    let result = value.takeRetainedValue() as String
     return result.isEmpty ? nil : result
   }
 }

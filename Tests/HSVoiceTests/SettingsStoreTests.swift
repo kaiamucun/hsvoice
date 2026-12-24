@@ -45,6 +45,7 @@ final class SettingsStoreTests: XCTestCase {
     XCTAssertFalse(settings.aiRefinementEnabled)
     XCTAssertEqual(settings.aiRefinementMode, .cleanup)
     XCTAssertTrue(settings.showIdleIndicator)
+    XCTAssertFalse(settings.showLiveTranscript)
     XCTAssertEqual(settings.appLanguage, .japanese)
     XCTAssertTrue(settings.dictionaryEntries.isEmpty)
     XCTAssertTrue(settings.replacementRules.isEmpty)
@@ -127,12 +128,14 @@ final class SettingsStoreTests: XCTestCase {
     settings.activationMode = .auto
     settings.soundFeedback = false
     settings.showIdleIndicator = false
+    settings.showLiveTranscript = true
     settings.setInsertionMode(.clipboardOnly)
 
     settings.resetGeneralDefaults()
     XCTAssertEqual(settings.activationMode, .hold)
     XCTAssertTrue(settings.soundFeedback)
     XCTAssertTrue(settings.showIdleIndicator)
+    XCTAssertFalse(settings.showLiveTranscript)
     XCTAssertEqual(settings.insertionMode, .automatic)
   }
 
@@ -147,10 +150,12 @@ final class SettingsStoreTests: XCTestCase {
     defer { settings.appLanguage = .japanese }
     settings.appLanguage = .english
     settings.showIdleIndicator = false
+    settings.showLiveTranscript = true
 
     let reloaded = SettingsStore(defaults: defaults)
     XCTAssertEqual(reloaded.appLanguage, .english)
     XCTAssertFalse(reloaded.showIdleIndicator)
+    XCTAssertTrue(reloaded.showLiveTranscript)
   }
 
   func testAIRefinementPreferencesPersist() {
@@ -226,6 +231,40 @@ final class SettingsStoreTests: XCTestCase {
     settings.setInsertionMode(.clipboardOnly)
     XCTAssertFalse(settings.restoreAutomaticInsertionIfPermissionGranted(true))
     XCTAssertEqual(settings.insertionMode, .clipboardOnly)
+  }
+
+  func testPolishCanPrioritizeTheLastTermInAFullDictionary() throws {
+    let suiteName = "HSVoiceTests.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let settings = SettingsStore(defaults: defaults)
+    settings.dictionaryEntries =
+      (1..<TextReplacer.dictionaryLimit).map {
+        DictionaryEntry(term: "登録した単語\($0)")
+      } + [DictionaryEntry(term: "JOPTGames")]
+    let request = try XCTUnwrap(
+      RefinementRequest.make(
+        text: "JOPTGamesの件です。", mode: .cleanup, customInstructions: "",
+        vocabulary: settings.vocabularyTerms, applicationName: nil))
+    let data = try XCTUnwrap(request.prompt.split(separator: "\n").last?.data(using: .utf8))
+    let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let hints = try XCTUnwrap(object["preferredSpellings"] as? [String])
+    XCTAssertEqual(hints.first, "JOPTGames")
+    XCTAssertLessThanOrEqual(hints.count, RefinementRequest.maxVocabularyEntries)
+    XCTAssertLessThanOrEqual(
+      try JSONSerialization.data(withJSONObject: hints).count, RefinementRequest.maxVocabularyBytes)
+  }
+
+  func testReviewModeSurvivesRelaunchAndPermissionChanges() {
+    let suiteName = "HSVoiceTests.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    SettingsStore(defaults: defaults).setInsertionMode(.review)
+    let restored = SettingsStore(defaults: defaults)
+    XCTAssertFalse(restored.restoreAutomaticInsertionIfPermissionGranted(true))
+    XCTAssertEqual(restored.insertionMode, .review)
+    restored.resetGeneralDefaults()
+    XCTAssertEqual(restored.insertionMode, .automatic)
   }
 
   func testInsertionModesHaveUniqueUserFacingLabels() {

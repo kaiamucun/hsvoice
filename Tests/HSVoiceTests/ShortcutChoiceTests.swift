@@ -129,6 +129,71 @@ final class ShortcutChoiceTests: XCTestCase {
     XCTAssertEqual(transitions, [.pressed, .released])
   }
 
+  // MARK: command / option keys held on their own
+
+  func testSideModifierChoiceRoundTripsThroughRawValue() {
+    XCTAssertEqual(ShortcutChoice.modifier(.rightOption).rawValue, "modifierKey:61")
+    for key in SideModifierKey.allCases {
+      let choice = ShortcutChoice.modifier(key)
+      XCTAssertEqual(ShortcutChoice(rawValue: choice.rawValue), choice)
+      XCTAssertTrue(choice.isBareModifierKey)
+      XCTAssertNil(choice.keyCombo)
+      XCTAssertNil(choice.inputCombo)
+    }
+    XCTAssertNil(ShortcutChoice(rawValue: "modifierKey:57"))  // caps lock
+    XCTAssertNil(ShortcutChoice(rawValue: "modifierKey:x"))
+  }
+
+  func testRecordedModifierKeyMapsToItsChoice() {
+    XCTAssertEqual(ShortcutChoice(recordedModifier: 61), .modifier(.rightOption))
+    XCTAssertEqual(ShortcutChoice(recordedModifier: 58), .modifier(.leftOption))
+    XCTAssertEqual(ShortcutChoice(recordedModifier: 54), .modifier(.rightCommand))
+    XCTAssertEqual(ShortcutChoice(recordedModifier: 55), .modifier(.leftCommand))
+    // Keys with a preset of their own become that preset.
+    XCTAssertEqual(ShortcutChoice(recordedModifier: 63), .functionKey)
+    XCTAssertEqual(ShortcutChoice(recordedModifier: 59), .control)
+    XCTAssertEqual(ShortcutChoice(recordedModifier: 62), .control)
+    // shift and caps lock belong to typing.
+    for keyCode: UInt16 in [56, 60, 57] {
+      XCTAssertNil(ShortcutChoice(recordedModifier: keyCode))
+    }
+  }
+
+  func testSideModifierLabelsAreDistinct() {
+    let labels = SideModifierKey.allCases.map { ShortcutChoice.modifier($0).displayName }
+    XCTAssertEqual(Set(labels).count, SideModifierKey.allCases.count)
+  }
+
+  /// The left/right bits come from IOLLEvent.h; they are spelled out here so a
+  /// wrong constant in the trigger table fails the test.
+  func testSideModifierTriggerFollowsOnlyItsOwnKey() {
+    let cases: [(SideModifierKey, CGEventFlags, own: UInt64, other: UInt64)] = [
+      (.leftCommand, .maskCommand, 0x08, 0x10), (.rightCommand, .maskCommand, 0x10, 0x08),
+      (.leftOption, .maskAlternate, 0x20, 0x40), (.rightOption, .maskAlternate, 0x40, 0x20),
+    ]
+    for (key, flag, own, other) in cases {
+      let trigger = ModifierKeyTrigger(key)
+      func flags(_ sides: UInt64) -> CGEventFlags { CGEventFlags(rawValue: flag.rawValue | sides) }
+      XCTAssertEqual(trigger.keyCodes, [CGKeyCode(key.rawValue)])
+      XCTAssertTrue(trigger.isHeld(in: flags(own)), "\(key)")
+      XCTAssertTrue(trigger.isHeld(in: flags(own | other)), "\(key) with its twin")
+      XCTAssertFalse(trigger.isHeld(in: flags(other)), "\(key): only the twin is down")
+      XCTAssertFalse(trigger.isHeld(in: []), "\(key) released")
+      XCTAssertFalse(trigger.isHeld(in: .maskShift), "\(key): another modifier")
+      // Events that name no side leave only the plain flag to go by.
+      XCTAssertTrue(trigger.isHeld(in: flag), "\(key) without side bits")
+    }
+  }
+
+  func testControlTriggerStillAcceptsEitherSide() {
+    for side: UInt64 in [0x01, 0x2000, 0] {
+      XCTAssertTrue(
+        ModifierKeyTrigger.control.isHeld(
+          in: CGEventFlags(rawValue: CGEventFlags.maskControl.rawValue | side)))
+    }
+    XCTAssertFalse(ModifierKeyTrigger.control.isHeld(in: []))
+  }
+
   // MARK: control key (bare modifier) trigger
 
   func testControlTriggerHeldPastThresholdIsAPressThenARelease() {

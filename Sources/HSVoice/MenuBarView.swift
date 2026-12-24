@@ -33,7 +33,7 @@ struct MenuBarView: View {
           .padding(.top, 10)
       }
 
-      if !model.lastTranscript.isEmpty, !isRecording {
+      if !model.lastTranscript.isEmpty, !model.state.isBusy {
         lastTranscriptCard
           .padding(.horizontal, 18)
           .padding(.top, 14)
@@ -317,19 +317,22 @@ struct MenuBarView: View {
       return L.t("権限を確認中", "Checking permissions", "正在检查权限", "권한 확인 중")
     case .listening: return L.t("クリックして終了", "Click to stop", "点击结束", "클릭해서 종료")
     case .processing: return L.t("テキストを準備中", "Preparing text", "正在准备文本", "텍스트 준비 중")
+    case .reviewing: return L.t("確認画面を開く", "Show review", "打开确认窗口", "확인 창 열기")
     }
   }
 
   private var repeatActionTitle: String {
-    settings.insertionMode == .automatic
-      ? L.t("もう一度入力", "Insert again", "再次输入", "다시 입력")
-      : L.t("もう一度コピー", "Copy again", "再次复制", "다시 복사")
+    switch settings.insertionMode {
+    case .automatic: return L.t("もう一度入力", "Insert again", "再次输入", "다시 입력")
+    case .review: return settings.insertionMode.shortLabel
+    case .clipboardOnly: return L.t("もう一度コピー", "Copy again", "再次复制", "다시 복사")
+    }
   }
 
   private var statusColor: Color {
     switch model.state {
     case .listening: return .red
-    case .processing, .requestingPermission: return .orange
+    case .processing, .requestingPermission, .reviewing: return .orange
     case .error: return .yellow
     default: return Color(red: 0.16, green: 0.76, blue: 0.51)
     }

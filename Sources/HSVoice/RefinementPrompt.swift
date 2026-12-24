@@ -24,16 +24,22 @@ struct RefinementRequest: Sendable {
     // Dictionary terms are hints, so keep whole terms within a shared budget.
     // Prefer terms already present in this transcript, then preserve user order.
     // Cap candidates to bound work even for an unusually large stored dictionary.
-    let candidates = vocabulary.prefix(200).map {
-      $0.trimmingCharacters(in: .whitespacesAndNewlines)
-    }.filter { !$0.isEmpty }
-    let relevant = candidates.filter { text.localizedCaseInsensitiveContains($0) }
-    let remaining = candidates.filter { !text.localizedCaseInsensitiveContains($0) }
+    var relevant: [String] = []
+    var remaining: [String] = []
+    for value in vocabulary.prefix(500) {
+      let term = value.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !term.isEmpty, term.utf8.count <= maxVocabularyBytes else { continue }
+      if text.localizedCaseInsensitiveContains(term) {
+        relevant.append(term)
+      } else {
+        remaining.append(term)
+      }
+    }
     var selected: [String] = []
     var seen = Set<String>()
     for term in relevant + remaining {
       guard selected.count < maxVocabularyEntries else { break }
-      guard seen.insert(term).inserted, term.utf8.count <= maxVocabularyBytes else { continue }
+      guard seen.insert(term).inserted else { continue }
       let trial = selected + [term]
       guard let encoded = try? JSONSerialization.data(withJSONObject: trial),
         encoded.count <= maxVocabularyBytes

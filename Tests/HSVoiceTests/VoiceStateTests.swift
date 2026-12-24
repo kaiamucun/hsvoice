@@ -10,6 +10,7 @@ final class VoiceStateTests: XCTestCase {
       .requestingPermission,
       .listening,
       .processing,
+      .reviewing,
       .success("入力しました"),
       .error("確認が必要です"),
     ]
@@ -23,6 +24,7 @@ final class VoiceStateTests: XCTestCase {
       .requestingPermission,
       .listening,
       .processing,
+      .reviewing,
       .success("入力しました"),
       .error("確認が必要です"),
     ]
@@ -31,7 +33,7 @@ final class VoiceStateTests: XCTestCase {
   }
 
   func testBusyStatesRejectConfigurationChanges() {
-    let busyStates: [VoiceState] = [.requestingPermission, .listening, .processing]
+    let busyStates: [VoiceState] = [.requestingPermission, .listening, .processing, .reviewing]
     let settledStates: [VoiceState] = [.idle, .success("完了"), .error("確認")]
 
     XCTAssertTrue(busyStates.allSatisfy { !$0.allowsConfigurationChanges })

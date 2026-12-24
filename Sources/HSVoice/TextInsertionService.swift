@@ -11,10 +11,6 @@ final class TextInsertionService {
   private var lastExternalTarget: AppTarget?
   private var activationObserver: NSObjectProtocol?
 
-  /// UTF-16 units per synthesized keyboard event. `CGEvent` only carries about
-  /// 20 units reliably, so longer transcripts are typed in chunks.
-  private static let typingChunkLength = 20
-
   init() {
     rememberIfEligible(NSWorkspace.shared.frontmostApplication)
     activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -59,41 +55,33 @@ final class TextInsertionService {
   /// only written as a deliberate fallback when insertion cannot happen, so
   /// the user still has the transcript somewhere.
   func insert(_ text: String, into target: AppTarget?) async -> TextInsertionOutcome {
-    guard let target else {
-      return copyToPasteboard(text, as: .copiedOnly)
-    }
-    guard AXIsProcessTrusted() else {
-      // The most common cause after a rebuild: the Accessibility toggle still
-      // shows ON but the stale (ad-hoc-signed) grant no longer applies.
-      return copyToPasteboard(text, as: .copiedNoAccessibility)
-    }
-
-    // HS Voice is a menu-bar accessory and never takes focus, so the target is
-    // almost always still frontmost. Skipping the activation round-trip in that
-    // common case removes the last avoidable delay between speaking and seeing
-    // the text appear.
-    let neededActivation: Bool
-    if isFrontmost(target) {
-      neededActivation = false
-    } else {
-      guard await activate(target) else {
-        return copyToPasteboard(text, as: .copiedOnly)
-      }
-      neededActivation = true
-    }
-
-    let settleDelay =
-      neededActivation ? Timing.insertionSettleDelayAfterActivation : Timing.insertionSettleDelay
-    try? await Task.sleep(nanoseconds: nanoseconds(settleDelay))
-
-    guard await typeUnicode(text) else {
-      return copyToPasteboard(text, as: .copiedOnly)
-    }
-    return .inserted
+    let delivery = TextDelivery(
+      focus: {
+        guard let target else { return .clipboard }
+        guard !target.application.isTerminated,
+          let frontmost = NSWorkspace.shared.frontmostApplication
+        else { return .changed }
+        if frontmost.processIdentifier == target.processIdentifier { return .target }
+        return frontmost.processIdentifier == ProcessInfo.processInfo.processIdentifier
+          ? .hsVoice : .changed
+      },
+      isOnConsole: UserSession.isOnConsole,
+      hasAccessibility: AXIsProcessTrusted,
+      activate: { target?.application.activate(options: []) ?? false },
+      post: Self.postUnicode,
+      copy: { text in
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+      },
+      wait: { try? await Task.sleep(nanoseconds: nanoseconds($0)) })
+    return await delivery.insert(text)
   }
 
   func undo(in target: AppTarget?) -> Bool {
-    guard AXIsProcessTrusted(), let target, !target.application.isTerminated else {
+    guard UserSession.isOnConsole(), AXIsProcessTrusted(), let target,
+      !target.application.isTerminated
+    else {
       return false
     }
     guard
@@ -104,49 +92,17 @@ final class TextInsertionService {
     return postCommandKey(virtualKey: 6)
   }
 
-  private func copyToPasteboard(
-    _ text: String, as outcome: TextInsertionOutcome
-  ) -> TextInsertionOutcome {
-    let pasteboard = NSPasteboard.general
-    pasteboard.clearContents()
-    pasteboard.setString(text, forType: .string)
-    return outcome
-  }
-
-  /// Types `text` as synthesized keyboard events carrying Unicode payloads.
-  ///
-  /// Chunks never split a surrogate pair, the events carry explicitly empty
-  /// modifier flags (so a still-held shortcut modifier cannot contaminate the
-  /// text), and a short pause between chunks keeps slow event queues — Electron
-  /// apps, remote desktops — from dropping characters.
-  private func typeUnicode(_ text: String) async -> Bool {
-    let units = Array(text.utf16)
-    guard !units.isEmpty else { return true }
-
-    var index = 0
-    while index < units.count {
-      var end = min(index + Self.typingChunkLength, units.count)
-      if end < units.count, UTF16.isLeadSurrogate(units[end - 1]) {
-        end -= 1
-      }
-
-      var chunk = Array(units[index..<end])
-      guard
-        let keyDown = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
-        let keyUp = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)
-      else { return false }
-      keyDown.flags = []
-      keyUp.flags = []
-      keyDown.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
-      keyUp.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
-      keyDown.post(tap: .cghidEventTap)
-      keyUp.post(tap: .cghidEventTap)
-
-      index = end
-      if index < units.count {
-        try? await Task.sleep(nanoseconds: nanoseconds(Timing.insertionChunkInterval))
-      }
-    }
+  private static func postUnicode(_ units: [UInt16]) -> Bool {
+    guard
+      let keyDown = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
+      let keyUp = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)
+    else { return false }
+    keyDown.flags = []
+    keyUp.flags = []
+    keyDown.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+    keyUp.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+    keyDown.post(tap: .cghidEventTap)
+    keyUp.post(tap: .cghidEventTap)
     return true
   }
 
@@ -162,30 +118,6 @@ final class TextInsertionService {
       && application.bundleIdentifier != "com.apple.systempreferences"
   }
 
-  private func isFrontmost(_ target: AppTarget) -> Bool {
-    !target.application.isTerminated
-      && NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier
-  }
-
-  private func activate(_ target: AppTarget) async -> Bool {
-    guard !target.application.isTerminated,
-      target.application.activate(options: [])
-    else { return false }
-
-    // A finer poll returns as soon as the switch lands instead of rounding every
-    // activation up to the next 50 ms tick. The total budget is
-    // `Timing.activationTimeout`.
-    let attempts = max(
-      1,
-      Int((Timing.activationTimeout / Timing.activationPollInterval).rounded())
-    )
-    for _ in 0..<attempts {
-      if isFrontmost(target) { return true }
-      try? await Task.sleep(nanoseconds: nanoseconds(Timing.activationPollInterval))
-    }
-    return false
-  }
-
   private func postCommandKey(virtualKey: CGKeyCode) -> Bool {
     guard let keyDown = CGEvent(keyboardEventSource: nil, virtualKey: virtualKey, keyDown: true),
       let keyUp = CGEvent(keyboardEventSource: nil, virtualKey: virtualKey, keyDown: false)
@@ -195,5 +127,87 @@ final class TextInsertionService {
     keyDown.post(tap: .cghidEventTap)
     keyUp.post(tap: .cghidEventTap)
     return true
+  }
+}
+
+/// One insertion, bound to the original destination. All side effects are
+/// synchronous on the main actor except for the deliberate pauses. A pause
+/// can invalidate both the destination and the user's intent to send.
+@MainActor
+struct TextDelivery {
+  enum Focus { case clipboard, target, hsVoice, changed }
+
+  let focus: () -> Focus
+  let isOnConsole: () -> Bool
+  let hasAccessibility: () -> Bool
+  let activate: () -> Bool
+  let post: ([UInt16]) -> Bool
+  let copy: (String) -> Void
+  let wait: @MainActor (TimeInterval) async -> Void
+
+  /// UTF-16 units per synthesized keyboard event. `CGEvent` only carries about
+  /// 20 units reliably, so longer transcripts are typed in chunks.
+  private static let typingChunkLength = 20
+
+  private var canDeliver: Bool { !Task.isCancelled && isOnConsole() }
+
+  func insert(_ text: String) async -> TextInsertionOutcome {
+    guard canDeliver else { return .cancelled }
+    let initialFocus = focus()
+    if initialFocus == .clipboard { return fallback(text, as: .copiedOnly) }
+    guard hasAccessibility() else { return fallback(text, as: .copiedNoAccessibility) }
+    guard initialFocus != .changed else { return fallback(text, as: .copiedTargetChanged) }
+
+    // A history or review window can take focus. Switching to a different
+    // external app, however, must never cause HS Voice to switch it back.
+    if initialFocus == .hsVoice {
+      guard activate() else { return fallback(text, as: .copiedTargetChanged) }
+      let attempts = max(
+        1, Int((Timing.activationTimeout / Timing.activationPollInterval).rounded()))
+      for _ in 0..<attempts {
+        guard canDeliver else { return .cancelled }
+        if focus() != .hsVoice { break }
+        await wait(Timing.activationPollInterval)
+      }
+      guard canDeliver else { return .cancelled }
+      guard focus() == .target else { return fallback(text, as: .copiedTargetChanged) }
+    }
+
+    let units = Array(text.utf16)
+    var index = 0
+    var delay =
+      initialFocus == .hsVoice
+      ? Timing.insertionSettleDelayAfterActivation : Timing.insertionSettleDelay
+    while index < units.count {
+      var end = min(index + Self.typingChunkLength, units.count)
+      if end < units.count, UTF16.isLeadSurrogate(units[end - 1]) {
+        end -= 1
+      }
+
+      await wait(delay)
+      guard canDeliver else { return .cancelled }
+      guard hasAccessibility() else {
+        return fallback(text, as: .copiedNoAccessibility, sent: index)
+      }
+      guard focus() == .target else {
+        return fallback(text, as: .copiedTargetChanged, sent: index)
+      }
+      guard post(Array(units[index..<end])) else {
+        return fallback(text, as: .copiedOnly, sent: index)
+      }
+      index = end
+      delay = Timing.insertionChunkInterval
+    }
+    return .inserted
+  }
+
+  private func fallback(_ text: String, as outcome: TextInsertionOutcome, sent: Int = 0)
+    -> TextInsertionOutcome
+  {
+    guard canDeliver else { return .cancelled }
+    // Event delivery is unacknowledged. Recover the full text even on a
+    // partial insertion and warn that pasting it may duplicate the prefix.
+    copy(text)
+    return sent > 0 ? .copiedAfterPartialInsertion : outcome
   }
 }

@@ -48,6 +48,10 @@ extension AppModel {
         "macOSの確認に応答してください", "Please respond to the macOS prompt",
         "请回应macOS的确认对话框", "macOS 확인 창에 응답해 주세요")
     case .listening:
+      if settings.insertionMode == .review {
+        return L.t("録音後に確認", "Review after recording", "录音后确认", "녹음 후 확인")
+          + " • \(formattedRecordingDuration)"
+      }
       if settings.insertionMode == .clipboardOnly {
         return L.t("クリップボードへコピー", "Copying to clipboard", "复制到剪贴板", "클립보드에 복사")
           + " • \(formattedRecordingDuration)"
@@ -57,6 +61,8 @@ extension AppModel {
           + " • \(formattedRecordingDuration)"
       }
         ?? L.t("録音中", "Recording", "录音中", "녹음 중") + " • \(formattedRecordingDuration)"
+    case .reviewing:
+      return L.t("文章を確認してください", "Review your text", "请确认文本", "문장을 확인하세요")
     case .processing:
       return isRefining
         ? L.t("端末内AIで文章を整えています", "Polishing with on-device AI", "正在用设备端AI润色", "온디바이스 AI로 문장 다듬는 중")

@@ -44,7 +44,9 @@ struct ReplacementRule: Codable, Equatable, Identifiable {
   }
 
   var trimmedTrigger: String { trigger.trimmingCharacters(in: .whitespacesAndNewlines) }
-  var isBlank: Bool { trimmedTrigger.isEmpty }
+  var isBlank: Bool {
+    trimmedTrigger.isEmpty || replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
 }
 
 /// Applies the custom dictionary and the replacement rules to a transcript.
@@ -62,10 +64,11 @@ struct TextReplacer {
 
   private struct Substitution {
     let expression: NSRegularExpression
-    let template: String
+    let replacement: String
   }
 
-  private let substitutions: [Substitution]
+  private let corrections: [Substitution]
+  private let expansions: [Substitution]
 
   init(dictionary: [DictionaryEntry], replacements: [ReplacementRule]) {
     let dictionaryPairs: [(String, String)] = dictionary.prefix(Self.dictionaryLimit).flatMap {
@@ -74,26 +77,56 @@ struct TextReplacer {
       guard !term.isEmpty else { return [] }
       return entry.spokenFormList.filter { $0 != term }.map { ($0, term) }
     }
-    let replacementPairs: [(String, String)] = replacements.prefix(Self.replacementLimit).compactMap {
-      rule in
-      let trigger = rule.trimmedTrigger
-      guard !trigger.isEmpty else { return nil }
-      return (trigger, rule.replacement)
-    }
-    substitutions = Self.compile(dictionaryPairs) + Self.compile(replacementPairs)
+    let replacementPairs = replacements.prefix(Self.replacementLimit)
+      .filter { !$0.isBlank }
+      .map { ($0.trimmedTrigger, $0.replacement) }
+    corrections = Self.compile(dictionaryPairs)
+    expansions = Self.compile(replacementPairs)
   }
 
-  var isEmpty: Bool { substitutions.isEmpty }
+  var isEmpty: Bool { corrections.isEmpty && expansions.isEmpty }
 
   func apply(_ text: String) -> String {
+    let corrected = apply(corrections, to: text)
+    return apply(expansions, to: corrected)
+  }
+
+  /// Match the unchanged input of each pass. A URL produced by one expansion
+  /// must survive even if another trigger happens to appear in the URL.
+  private func apply(_ substitutions: [Substitution], to text: String) -> String {
     guard !substitutions.isEmpty, !text.isEmpty else { return text }
-    var result = text
+    let length = text.utf16.count
+    var claimed = IndexSet()
+    var edits: [(range: NSRange, replacement: String)] = []
     for substitution in substitutions {
-      let range = NSRange(result.startIndex..<result.endIndex, in: result)
-      result = substitution.expression.stringByReplacingMatches(
-        in: result, range: range, withTemplate: substitution.template)
+      // Keep the real Latin word boundaries visible when resuming a search.
+      var start = 0
+      while start < length,
+        let match = substitution.expression.firstMatch(
+          in: text, options: .withTransparentBounds,
+          range: NSRange(location: start, length: length - start)),
+        match.range.length > 0
+      {
+        let end = NSMaxRange(match.range)
+        if let lastClaim = claimed.integerLessThan(end), lastClaim >= match.range.location {
+          // Resume just past the overlap. A valid match may still start inside
+          // the rejected one (e.g. いいね + ねね in いいねねね).
+          start = lastClaim + 1
+          continue
+        }
+        claimed.insert(integersIn: match.range.location..<end)
+        edits.append((match.range, substitution.replacement))
+        start = end
+      }
     }
-    return result
+    guard !edits.isEmpty else { return text }
+
+    // Apply literal text from right to left to keep the original UTF-16 offsets.
+    let result = NSMutableString(string: text)
+    for edit in edits.sorted(by: { $0.range.location > $1.range.location }) {
+      result.replaceCharacters(in: edit.range, with: edit.replacement)
+    }
+    return result as String
   }
 
   private static func compile(_ pairs: [(String, String)]) -> [Substitution] {
@@ -101,9 +134,7 @@ struct TextReplacer {
       .sorted { $0.0.count > $1.0.count }
       .compactMap { pattern, replacement in
         guard let expression = expression(for: pattern) else { return nil }
-        return Substitution(
-          expression: expression,
-          template: NSRegularExpression.escapedTemplate(for: replacement))
+        return Substitution(expression: expression, replacement: replacement)
       }
   }
 

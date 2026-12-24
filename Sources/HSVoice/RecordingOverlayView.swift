@@ -68,14 +68,29 @@ struct RecordingOverlayView: View {
       .frame(width: 22, height: 22)
 
       if model.state == .listening {
+        let showText = settings.showLiveTranscript && !model.partialTranscript.isEmpty
         AudioLevelView(
           level: model.audioLevel,
           fillColor: .teal,
           trackColor: .teal.opacity(0.12)
         )
-        .frame(width: 84)
+        .frame(width: showText ? 40 : 84)
 
+        if showText {
+          Text(verbatim: model.partialTranscript.replacingOccurrences(of: "\n", with: " "))
+            .font(.callout)
+            .lineLimit(1)
+            .truncationMode(.head)
+        }
         durationLabel
+          .fixedSize()
+        Text("esc")
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+          .padding(.horizontal, 4)
+          .padding(.vertical, 1)
+          .overlay { RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.4)) }
+          .fixedSize()
       } else {
         Text(expandedMessage)
           .font(.system(size: 11.5, weight: .medium, design: .rounded))
@@ -118,8 +133,8 @@ struct RecordingOverlayView: View {
     case .requestingPermission:
       return L.t("権限を確認中", "Checking permissions", "正在检查权限", "권한 확인 중")
     case .processing:
-      return L.t("処理中", "Processing", "处理中", "처리 중")
-    case .success, .error:
+      return model.isRefining ? model.stateDetail : L.t("処理中", "Processing", "处理中", "처리 중")
+    case .success, .error, .reviewing:
       return model.stateDetail
     case .idle, .listening:
       return ""
@@ -132,7 +147,7 @@ struct RecordingOverlayView: View {
       return .orange
     case .success:
       return .green
-    case .processing, .requestingPermission:
+    case .processing, .requestingPermission, .reviewing:
       return .secondary
     case .idle, .listening:
       return .teal

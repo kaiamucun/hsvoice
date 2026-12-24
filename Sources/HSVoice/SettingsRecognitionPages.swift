@@ -182,6 +182,15 @@ struct DictionarySettingsPage: View {
   }
 
   var body: some View {
+    VStack(spacing: 0) {
+      editor
+      Divider()
+      RulePreview(settings: settings)
+    }
+    .disabled(!model.state.allowsConfigurationChanges)
+  }
+
+  private var editor: some View {
     SettingsPageScaffold(.dictionary) {
       HStack(spacing: 12) {
         Text("\(settings.dictionaryEntries.count)/\(TextReplacer.dictionaryLimit)")
@@ -282,7 +291,6 @@ struct DictionarySettingsPage: View {
         }
       }
     }
-    .disabled(!model.state.allowsConfigurationChanges)
   }
 }
 
@@ -323,6 +331,15 @@ struct ReplacementSettingsPage: View {
   }
 
   var body: some View {
+    VStack(spacing: 0) {
+      editor
+      Divider()
+      RulePreview(settings: settings)
+    }
+    .disabled(!model.state.allowsConfigurationChanges)
+  }
+
+  private var editor: some View {
     SettingsPageScaffold(.replacements) {
       HStack(spacing: 12) {
         Text("\(settings.replacementRules.count)/\(TextReplacer.replacementLimit)")
@@ -381,7 +398,14 @@ struct ReplacementSettingsPage: View {
               .textFieldStyle(.roundedBorder)
               .frame(maxWidth: 200)
               .focused($focusedRule, equals: rule.id)
-              Image(systemName: "arrow.right").foregroundStyle(.tint)
+              if rule.isBlank {
+                Image(systemName: "pause.circle")
+                  .foregroundStyle(.secondary)
+                  .help(incompleteRuleHint)
+                  .accessibilityLabel(incompleteRuleHint)
+              } else {
+                Image(systemName: "arrow.right").foregroundStyle(.tint)
+              }
               TextField(
                 "", text: $rule.replacement,
                 prompt: Text(L.t("置き換えるテキスト", "Replace with", "替换为的文本", "바꿀 텍스트"))
@@ -409,14 +433,19 @@ struct ReplacementSettingsPage: View {
         } footer: {
           SettingCaption(
             L.t(
-              "認識結果の中に「言う言葉」がそのまま現れたときに置き換えます。英単語は単語単位で、大文字小文字は区別しません。辞書の置き換えが先に適用されます。",
-              "Applied when the trigger appears verbatim in the transcript. Latin words match whole words, case-insensitively. Dictionary corrections run first.",
-              "识别结果中原样出现“说出的词”时替换。英文按整词匹配，不区分大小写。词典替换先执行。",
-              "인식 결과에 「말할 단어」가 그대로 나타나면 바꿉니다. 영단어는 단어 단위로, 대소문자는 구분하지 않습니다. 사전 치환이 먼저 적용됩니다."))
+              "両方の欄を入力すると有効になります。辞書の適用後に「言う言葉」を置き換えます。英単語は単語単位で、大文字小文字は区別しません。",
+              "Fill in both fields to activate a rule. Replacements run after dictionary corrections. Latin words match whole words, ignoring case.",
+              "填好两栏后规则生效。先应用词典，再替换触发词。英文按整词匹配，不区分大小写。",
+              "두 칸을 모두 채우면 활성화됩니다. 사전 적용 후 치환합니다. 영단어는 단어 단위로, 대소문자는 구분하지 않습니다."))
         }
       }
     }
-    .disabled(!model.state.allowsConfigurationChanges)
+  }
+
+  private var incompleteRuleHint: String {
+    L.t(
+      "両方の欄を入力すると有効になります", "Fill in both fields to activate this rule",
+      "填好两栏后规则生效", "두 칸을 모두 채우면 활성화됩니다")
   }
 
   private func chip(_ text: String) -> some View {

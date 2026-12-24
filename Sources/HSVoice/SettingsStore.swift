@@ -22,6 +22,7 @@ final class SettingsStore: ObservableObject {
     static let useAnalyzerEngine = "useAnalyzerEngine"
     static let appLanguage = "appLanguage"
     static let showIdleIndicator = "showIdleIndicator"
+    static let showLiveTranscript = "showLiveTranscript"
     static let aiRefinementEnabled = "aiRefinementEnabled"
     static let aiRefinementMode = "aiRefinementMode"
     static let aiCustomInstructions = "aiCustomInstructions"
@@ -125,6 +126,11 @@ final class SettingsStore: ObservableObject {
     didSet { defaults.set(showIdleIndicator, forKey: Key.showIdleIndicator) }
   }
 
+  /// Opt in before showing dictated words outside the app, e.g. on a shared screen.
+  @Published var showLiveTranscript: Bool {
+    didSet { defaults.set(showLiveTranscript, forKey: Key.showLiveTranscript) }
+  }
+
   /// Run the transcript through Apple Intelligence before inserting it.
   @Published var aiRefinementEnabled: Bool {
     didSet { defaults.set(aiRefinementEnabled, forKey: Key.aiRefinementEnabled) }
@@ -203,6 +209,7 @@ final class SettingsStore: ObservableObject {
     appLanguage =
       AppLanguage(rawValue: defaults.string(forKey: Key.appLanguage) ?? "") ?? .japanese
     showIdleIndicator = defaults.object(forKey: Key.showIdleIndicator) as? Bool ?? true
+    showLiveTranscript = defaults.bool(forKey: Key.showLiveTranscript)
     aiRefinementEnabled = defaults.object(forKey: Key.aiRefinementEnabled) as? Bool ?? false
     aiRefinementMode =
       RefinementMode(rawValue: defaults.string(forKey: Key.aiRefinementMode) ?? "") ?? .cleanup
@@ -219,14 +226,13 @@ final class SettingsStore: ObservableObject {
     }
   }
 
-  /// Dictionary terms as recognition hints for the classic engine (which caps
-  /// contextual strings at 100) and as spelling hints for AI refinement.
+  /// SpeechTranscriber limits the classic engine to the first 100 hints.
+  /// AI refinement can prioritize a relevant term anywhere in the dictionary.
   var vocabularyTerms: [String] {
     dictionaryEntries
+      .prefix(TextReplacer.dictionaryLimit)
       .map(\.trimmedTerm)
       .filter { !$0.isEmpty }
-      .prefix(100)
-      .map { $0 }
   }
 
   /// The corrections to run on every transcript of the next recording.
@@ -269,6 +275,7 @@ final class SettingsStore: ObservableObject {
     activationMode = .hold
     soundFeedback = true
     showIdleIndicator = true
+    showLiveTranscript = false
     setInsertionMode(.automatic)
   }
 

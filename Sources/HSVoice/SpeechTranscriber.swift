@@ -475,13 +475,21 @@ final class SpeechTranscriber {
     if let error {
       // The generation guard already filtered callbacks from replaced tasks,
       // so this error belongs to the live task. Deliver whatever text exists
-      // rather than discarding a partially successful dictation.
-      if !combinedTranscript.isEmpty {
+      // rather than discarding a partially successful dictation. Hearing no
+      // speech is an empty transcript, as it is for the analyzer engine.
+      if !combinedTranscript.isEmpty || Self.isNoSpeechError(error) {
         complete(.success(combinedTranscript), sessionID: sessionID)
       } else {
         complete(.failure(error), sessionID: sessionID)
       }
     }
+  }
+
+  /// `kAFAssistantErrorDomain` 1110, documented under
+  /// `SFSpeechRecognitionTask.error` as "Failed to recognize any speech."
+  nonisolated static func isNoSpeechError(_ error: Error) -> Bool {
+    let error = error as NSError
+    return error.domain == "kAFAssistantErrorDomain" && error.code == 1110
   }
 
   private func bankCurrentSegment() {

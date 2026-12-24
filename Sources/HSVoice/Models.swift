@@ -7,12 +7,13 @@ enum VoiceState: Equatable {
   case requestingPermission
   case listening
   case processing
+  case reviewing
   case success(String)
   case error(String)
 
   var isBusy: Bool {
     switch self {
-    case .requestingPermission, .listening, .processing:
+    case .requestingPermission, .listening, .processing, .reviewing:
       return true
     default:
       return false
@@ -42,8 +43,10 @@ enum VoiceState: Equatable {
       return L.t("聞いています", "Listening", "正在聆听", "듣고 있습니다")
     case .processing:
       return L.t("仕上げています", "Finishing up", "正在整理", "마무리 중")
+    case .reviewing:
+      return L.t("確認待ち", "In review", "等待确认", "확인 대기 중")
     case .success:
-      return L.t("入力しました", "Done", "已输入", "입력했습니다")
+      return L.t("完了", "Done", "已完成", "완료")
     case .error:
       return L.t("確認が必要です", "Needs attention", "需要确认", "확인이 필요합니다")
     }
@@ -59,6 +62,8 @@ enum VoiceState: Equatable {
       return "waveform.circle.fill"
     case .processing:
       return "sparkles"
+    case .reviewing:
+      return "square.and.pencil"
     case .success:
       return "checkmark.circle.fill"
     case .error:
@@ -94,28 +99,29 @@ enum ActivationMode: String, CaseIterable, Identifiable, Codable {
     switch self {
     case .hold:
       return L.t(
-        "キーを押している間だけ録音し、離すと入力します。",
-        "Records only while the key is held; releasing it inserts the text.",
-        "仅在按住按键时录音，松开即输入。",
-        "키를 누르고 있는 동안만 녹음하고, 떼면 입력합니다.")
+        "キーを押している間だけ録音し、離すと録音を停止します。",
+        "Records while you hold the key and stops when you release it.",
+        "仅在按住按键时录音，松开即停止。",
+        "키를 누르고 있는 동안만 녹음하고, 떼면 중지합니다.")
     case .toggle:
       return L.t(
-        "一度押すと録音を開始し、もう一度押すと停止して入力します。",
-        "Press once to start recording, press again to stop and insert.",
-        "按一次开始录音，再按一次停止并输入。",
-        "한 번 누르면 녹음을 시작하고, 다시 누르면 정지하고 입력합니다.")
+        "一度押すと録音を開始し、もう一度押すと停止します。",
+        "Press once to start recording and again to stop.",
+        "按一次开始录音，再按一次停止。",
+        "한 번 누르면 녹음을 시작하고, 다시 누르면 중지합니다.")
     case .auto:
       return L.t(
-        "短く押すとハンズフリーで録音を続け、もう一度押すと停止します。長押しした場合は離した時点で入力します。",
+        "短く押すとハンズフリーで録音を続け、もう一度押すと停止します。長押しした場合は離すと録音を停止します。",
         "A quick tap keeps recording hands-free until the next tap. Holding the key records only while held.",
-        "短按后持续免提录音，再按一次停止；长按时松开即输入。",
-        "짧게 누르면 핸즈프리로 계속 녹음하고, 다시 누르면 정지합니다. 길게 누른 경우 떼는 순간 입력합니다.")
+        "短按后持续免提录音，再按一次停止；长按时松开即停止。",
+        "짧게 누르면 핸즈프리로 계속 녹음하고, 다시 누르면 정지합니다. 길게 누르면 키에서 손을 뗄 때 녹음이 중지됩니다.")
     }
   }
 }
 
 enum InsertionMode: String, CaseIterable, Identifiable, Codable {
   case automatic
+  case review
   case clipboardOnly
 
   var id: String { rawValue }
@@ -124,6 +130,8 @@ enum InsertionMode: String, CaseIterable, Identifiable, Codable {
     switch self {
     case .automatic:
       return L.t("カーソル位置へ自動入力", "Type at the cursor automatically", "自动输入到光标位置", "커서 위치에 자동 입력")
+    case .review:
+      return L.t("確認・編集してから入力", "Review and edit before typing", "确认并编辑后输入", "확인 및 편집 후 입력")
     case .clipboardOnly:
       return L.t("クリップボードへコピーのみ", "Copy to clipboard only", "仅复制到剪贴板", "클립보드에 복사만")
     }
@@ -132,6 +140,7 @@ enum InsertionMode: String, CaseIterable, Identifiable, Codable {
   var shortLabel: String {
     switch self {
     case .automatic: return L.t("自動入力", "Auto-type", "自动输入", "자동 입력")
+    case .review: return L.t("確認して入力", "Review first", "确认后输入", "확인 후 입력")
     case .clipboardOnly: return L.t("コピーのみ", "Copy only", "仅复制", "복사만")
     }
   }
@@ -139,6 +148,7 @@ enum InsertionMode: String, CaseIterable, Identifiable, Codable {
   var symbolName: String {
     switch self {
     case .automatic: return "text.cursor"
+    case .review: return "square.and.pencil"
     case .clipboardOnly: return "doc.on.clipboard"
     }
   }
@@ -147,10 +157,16 @@ enum InsertionMode: String, CaseIterable, Identifiable, Codable {
     switch self {
     case .automatic:
       return L.t(
-        "録音前に使っていたアプリのカーソル位置へ直接入力します。クリップボードは使いません。アクセシビリティ権限が必要です。",
-        "Types directly at the cursor in the app you were using before recording. The clipboard is not used. Requires the Accessibility permission.",
-        "直接输入到录音前所用应用的光标位置。不使用剪贴板。需要辅助功能权限。",
-        "녹음 전에 사용하던 앱의 커서 위치에 직접 입력합니다. 클립보드는 사용하지 않습니다. 손쉬운 사용 권한이 필요합니다.")
+        "録音前のアプリに直接入力します。入力先アプリが変わった場合やアクセシビリティ権限がない場合は全文をコピーします。",
+        "Types into the original app. If the app changes or Accessibility permission is missing, the full text is copied.",
+        "直接输入到录音前使用的应用。切换应用或缺少辅助功能权限时，将复制全文。",
+        "녹음 전 사용하던 앱에 직접 입력합니다. 앱이 바뀌거나 손쉬운 사용 권한이 없으면 전체 내용을 복사합니다.")
+    case .review:
+      return L.t(
+        "録音後に文章を編集し、元のアプリに入力するか、コピーするかを選べます。再入力のときも確認画面が開きます。",
+        "Edit the text, then type it into the original app or copy it. Repeated dictations also open for review.",
+        "录音后可编辑文本，再输入到原应用或复制。再次输入时也会显示确认窗口。",
+        "녹음 후 문장을 편집하고 원래 앱에 입력하거나 복사합니다. 다시 입력할 때도 확인 창이 열립니다.")
     case .clipboardOnly:
       return L.t(
         "自動入力を行わず、認識結果をクリップボードへ残します。",
@@ -366,6 +382,25 @@ enum InputCombo: Equatable, Hashable, Codable {
   static let defaultRepeatShortcut = InputCombo.key(.defaultRepeatShortcut)
 }
 
+/// A command or option key held on its own to dictate. The two sides are told
+/// apart, so the key on the other side stays an ordinary modifier. fn and
+/// control have presets of their own; shift and caps lock belong to typing.
+enum SideModifierKey: UInt16, CaseIterable {
+  case rightCommand = 54
+  case leftCommand = 55
+  case leftOption = 58
+  case rightOption = 61
+
+  var label: String {
+    switch self {
+    case .rightCommand: return L.t("右command", "Right command", "右command", "오른쪽 command")
+    case .leftCommand: return L.t("左command", "Left command", "左command", "왼쪽 command")
+    case .leftOption: return L.t("左option", "Left option", "左option", "왼쪽 option")
+    case .rightOption: return L.t("右option", "Right option", "右option", "오른쪽 option")
+    }
+  }
+}
+
 enum ShortcutChoice: RawRepresentable, Equatable, Hashable, Identifiable, Codable {
   case functionKey
   /// A bare control key (either side), for Windows-layout external keyboards
@@ -376,6 +411,9 @@ enum ShortcutChoice: RawRepresentable, Equatable, Hashable, Identifiable, Codabl
   case controlSpace
   case commandShiftSpace
   case controlOptionSpace
+  /// A single command or option key, recorded by pressing it alone. Works like
+  /// `control`, but only for the key on that side.
+  case modifier(SideModifierKey)
   case custom(InputCombo)
 
   /// The fixed choices shown in the preset menu (the recorder covers the rest).
@@ -387,6 +425,7 @@ enum ShortcutChoice: RawRepresentable, Equatable, Hashable, Identifiable, Codabl
   var id: String { rawValue }
 
   private static let customPrefix = "custom:"
+  private static let modifierPrefix = "modifierKey:"
 
   var rawValue: String {
     switch self {
@@ -396,6 +435,7 @@ enum ShortcutChoice: RawRepresentable, Equatable, Hashable, Identifiable, Codabl
     case .controlSpace: return "controlSpace"
     case .commandShiftSpace: return "commandShiftSpace"
     case .controlOptionSpace: return "controlOptionSpace"
+    case .modifier(let key): return Self.modifierPrefix + String(key.rawValue)
     case .custom(let input): return Self.customPrefix + input.storageString
     }
   }
@@ -409,10 +449,29 @@ enum ShortcutChoice: RawRepresentable, Equatable, Hashable, Identifiable, Codabl
     case "commandShiftSpace": self = .commandShiftSpace
     case "controlOptionSpace": self = .controlOptionSpace
     default:
+      if rawValue.hasPrefix(Self.modifierPrefix) {
+        guard let keyCode = UInt16(rawValue.dropFirst(Self.modifierPrefix.count)),
+          let key = SideModifierKey(rawValue: keyCode)
+        else { return nil }
+        self = .modifier(key)
+        return
+      }
       guard rawValue.hasPrefix(Self.customPrefix),
         let input = InputCombo(storageString: String(rawValue.dropFirst(Self.customPrefix.count)))
       else { return nil }
       self = .custom(input)
+    }
+  }
+
+  /// The choice for a modifier key pressed on its own in the recorder, or `nil`
+  /// when that key cannot be a trigger. Keys that have a preset become it.
+  init?(recordedModifier keyCode: UInt16) {
+    switch Int(keyCode) {
+    case kVK_Function: self = .functionKey
+    case kVK_Control, kVK_RightControl: self = .control
+    default:
+      guard let key = SideModifierKey(rawValue: keyCode) else { return nil }
+      self = .modifier(key)
     }
   }
 
@@ -431,12 +490,12 @@ enum ShortcutChoice: RawRepresentable, Equatable, Hashable, Identifiable, Codabl
     try container.encode(rawValue)
   }
 
-  /// fn and control are bare modifier keys: Carbon cannot register them, so
+  /// Bare modifier keys cannot be registered with Carbon, so
   /// `GlobalHotKeyManager` watches them through HID polling plus an
   /// Accessibility-backed event tap instead of `RegisterEventHotKey`.
   var isBareModifierKey: Bool {
     switch self {
-    case .functionKey, .control: return true
+    case .functionKey, .control, .modifier: return true
     default: return false
     }
   }
@@ -445,7 +504,7 @@ enum ShortcutChoice: RawRepresentable, Equatable, Hashable, Identifiable, Codabl
   /// have their own event-tap / polling path.
   var keyCombo: KeyCombo? {
     switch self {
-    case .functionKey, .control:
+    case .functionKey, .control, .modifier:
       return nil
     case .optionSpace:
       return KeyCombo(keyCode: UInt16(kVK_Space), carbonModifiers: UInt32(optionKey))
@@ -465,7 +524,7 @@ enum ShortcutChoice: RawRepresentable, Equatable, Hashable, Identifiable, Codabl
   /// modifier keys.
   var inputCombo: InputCombo? {
     switch self {
-    case .functionKey, .control: return nil
+    case .functionKey, .control, .modifier: return nil
     case .custom(let input): return input
     default: return keyCombo.map { .key($0) }
     }
@@ -475,6 +534,7 @@ enum ShortcutChoice: RawRepresentable, Equatable, Hashable, Identifiable, Codabl
     switch self {
     case .functionKey: return ["fn"]
     case .control: return ["control"]
+    case .modifier(let key): return [key.label]
     default: return inputCombo?.keyLabels ?? []
     }
   }
@@ -534,6 +594,9 @@ enum TextInsertionOutcome: Equatable {
   case inserted
   case copiedOnly
   case copiedNoAccessibility
+  case copiedTargetChanged
+  case copiedAfterPartialInsertion
+  case cancelled
 
   var message: String {
     switch self {
@@ -547,6 +610,17 @@ enum TextInsertionOutcome: Equatable {
         "Copied instead — the Accessibility permission is not working",
         "辅助功能权限无效，已改为复制",
         "손쉬운 사용 권한이 없어 복사했습니다")
+    case .copiedTargetChanged:
+      return L.t(
+        "入力先が変わったため全文をコピーしました", "Target changed. Full text copied.",
+        "输入目标已更改，已复制全文", "입력 대상이 바뀌어 전체 내용을 복사했습니다")
+    case .copiedAfterPartialInsertion:
+      return L.t(
+        "途中で停止し全文をコピーしました。重複にご注意ください",
+        "Stopped mid-entry. Full text copied. Check for duplicates.",
+        "输入中断，已复制全文。请检查重复内容", "입력 중단으로 전체 내용을 복사했습니다. 중복을 확인하세요")
+    case .cancelled:
+      return L.t("キャンセルしました", "Cancelled", "已取消", "취소했습니다")
     }
   }
 }
