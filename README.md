@@ -131,8 +131,8 @@ macOSの安全機構により、「続ける」「インストール」とTouch 
 出力先は`dist/`です。
 
 - `HS Voice.app`
-- `HSVoice-1.2.0-universal.pkg`
-- `HSVoice-1.2.0-universal.dmg`
+- `HSVoice-1.9.0-universal.pkg`
+- `HSVoice-1.9.0-universal.dmg`
 
 署名証明書を指定しない場合、アプリはローカル検証用のad-hoc署名、インストーラは未署名です。この出力は機能確認用であり、全社員へ配布する最終版には使用しないでください。
 
@@ -145,8 +145,8 @@ APP_SIGNING_IDENTITY="Developer ID Application: Example Corp (TEAMID1234)" \
 INSTALLER_SIGNING_IDENTITY="Developer ID Installer: Example Corp (TEAMID1234)" \
 NOTARY_PROFILE="hsvoice-notary" \
 BUNDLE_IDENTIFIER="com.example.hsvoice" \
-VERSION="1.2.0" \
-BUILD_NUMBER="9" \
+VERSION="1.9.0" \
+BUILD_NUMBER="27" \
 ./scripts/build-installer.sh
 ```
 

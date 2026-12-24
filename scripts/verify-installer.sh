@@ -2,11 +2,11 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${VERSION:-1.5.0}"
+VERSION="${VERSION:-1.9.0}"
 REQUIRE_SIGNED_INSTALLER="${REQUIRE_SIGNED_INSTALLER:-0}"
 FINAL_DIR="$ROOT_DIR/release/HSVoice-$VERSION"
 FINAL_PKG="$FINAL_DIR/HSVoice-Installer-$VERSION.pkg"
-DIST_DIR="${DIST_DIR:-$ROOT_DIR/dist}"
+DIST_DIR="${DIST_DIR:-$ROOT_DIR/.artifacts/installer-work/release-output}"
 SOURCE_COMPONENT="$DIST_DIR/HSVoice-$VERSION-universal.pkg"
 APP_PATH="$DIST_DIR/HS Voice.app"
 WORK_DIR="$ROOT_DIR/.artifacts/installer-inspection"
@@ -61,8 +61,15 @@ grep -q '^./HS Voice.app/Contents/Info.plist$' "$WORK_DIR/payload-files.txt"
 grep -q '^./HS Voice.app/Contents/MacOS/HSVoice$' "$WORK_DIR/payload-files.txt"
 
 plutil -lint "$APP_PATH/Contents/Info.plist"
-codesign --verify --deep --strict --verbose=2 "$APP_PATH"
-ARCHITECTURES="$(lipo -archs "$APP_PATH/Contents/MacOS/HSVoice")"
+# Inspect the shipped payload itself. A valid build directory alone cannot
+# detect an old or incomplete application inside the distribution package.
+pkgutil --expand-full "$FINAL_PKG" "$WORK_DIR/extracted"
+SHIPPED_APP="$WORK_DIR/extracted/HSVoice-component.pkg/Payload/HS Voice.app"
+diff -rq "$APP_PATH" "$SHIPPED_APP"
+test -x "$SHIPPED_APP/Contents/MacOS/HSVoice"
+test "$(plutil -extract CFBundleShortVersionString raw "$SHIPPED_APP/Contents/Info.plist")" = "$VERSION"
+codesign --verify --deep --strict --verbose=2 "$SHIPPED_APP"
+ARCHITECTURES="$(lipo -archs "$SHIPPED_APP/Contents/MacOS/HSVoice")"
 [[ "$ARCHITECTURES" == *"arm64"* ]]
 [[ "$ARCHITECTURES" == *"x86_64"* ]]
 
